@@ -1,0 +1,84 @@
+{
+  "name": "Issue Triage - Error Handler_V2",
+  "nodes": [
+    {
+      "parameters": {},
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "d33d82a8-d080-4b8e-8485-0a0e7a864826"
+    },
+    {
+      "parameters": {
+        "jsCode": "const toSqlLiteral = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + String(value).replace(/'/g, \"''\") + \"'\";\n};\n\nconst toSqlJson = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + JSON.stringify(value).replace(/'/g, \"''\") + \"'\";\n};\n\nconst wf = $json.workflow || {};\nconst error = $json.error || {};\nconst lastNode = $json.lastNode || {};\n\nconst payload = {\n  execution: $json.execution || null,\n  workflow: wf,\n  lastNode,\n  error\n};\n\nreturn [{\n  json: {\n    log_workflow: toSqlLiteral(wf.name || wf.id || 'unknown'),\n    log_node: toSqlLiteral(lastNode.name || lastNode || 'unknown'),\n    log_error: toSqlLiteral(error.message || error.name || 'unknown'),\n    log_stack: toSqlLiteral(error.stack || ''),\n    log_payload: toSqlJson(payload)\n  }\n}];\n"
+      },
+      "name": "Prepare Error SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "98509872-2933-43db-a6b0-71d86ba42de1"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO triage.issue_errors (workflow_name, node_name, error_message, stack, payload) VALUES ({{$json.log_workflow}}, {{$json.log_node}}, {{$json.log_error}}, {{$json.log_stack}}, {{$json.log_payload}}::jsonb);",
+        "options": {}
+      },
+      "name": "Insert Error Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "78596c86-ea44-4907-a911-e17608b439ca",
+      "credentials": {
+        "postgres": {
+          "name": "Postgres (set in n8n)"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Prepare Error SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Error SQL": {
+      "main": [
+        [
+          {
+            "node": "Insert Error Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "2DvUiqVjAXVrkhNOjYdWc",
+  "tags": []
+}

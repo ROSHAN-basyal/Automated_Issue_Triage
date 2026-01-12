@@ -1,0 +1,1405 @@
+{
+  "name": "Issue Triage - Main_v2",
+  "nodes": [
+    {
+      "parameters": {
+        "owner": {
+          "__rl": true,
+          "value": "=example-org",
+          "mode": "name"
+        },
+        "repository": {
+          "__rl": true,
+          "value": "=example-repo",
+          "mode": ""
+        },
+        "events": [
+          "issues"
+        ],
+        "options": {}
+      },
+      "name": "GitHub Trigger",
+      "type": "n8n-nodes-base.githubTrigger",
+      "typeVersion": 1,
+      "position": [
+        -2784,
+        736
+      ],
+      "id": "d987fbd9-bf7f-4038-a9eb-8f9cb748fa60",
+      "credentials": {
+        "githubApi": {
+          "name": "GitHub API (set in n8n)"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "value": 5,
+              "unit": "minutes"
+            }
+          ]
+        }
+      },
+      "name": "Cron Trigger",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [
+        -3456,
+        544
+      ],
+      "id": "0f1c8bc7-6775-4b2f-9a5a-6f6142e7aa31"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $getWorkflowStaticData('global');\nconst now = new Date();\n\n// Default to 1 hour lookback on first run\nconst lastRun = data.last_run || new Date(now.getTime() - 60 * 60 * 1000).toISOString();\n\n// Persist current run time for next execution\ndata.last_run = now.toISOString();\n\nreturn [{\n  json: {\n    last_run: lastRun,\n    current_run: data.last_run\n  }\n}];\n"
+      },
+      "name": "Load Last Run",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3232,
+        544
+      ],
+      "id": "16c88b09-69d7-47d4-b356-81b420995641"
+    },
+    {
+      "parameters": {
+        "jsCode": "const lastRunRaw = $node[\"Load Last Run\"].json.last_run;\nconst lastRun = lastRunRaw ? new Date(lastRunRaw) : null;\n\nreturn $input.all().filter((item) => {\n  const created = new Date(item.json.created_at);\n  if (!lastRun || isNaN(lastRun.getTime())) return true;\n  if (isNaN(created.getTime())) return false;\n  return created > lastRun;\n});\n"
+      },
+      "name": "Filter New Issues",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2784,
+        544
+      ],
+      "id": "d82d0a03-01cb-436c-a7de-bacb8dc3b1f1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize GitHub webhook payload for issues.\nconst issue = $json.issue || $json; // webhook sends { issue: {...}, repository: {...} }\nconst repo = $json.repository || {};\n\nconst repoOwner = repo.owner?.login || repo.full_name?.split('/')[0] || 'example-org';\nconst repoName = repo.name || repo.full_name?.split('/')[1] || 'example-repo';\nconst labels = Array.isArray(issue.labels) ? issue.labels.map(l => l.name).filter(Boolean) : [];\n\nreturn [{\n  json: {\n    repo_owner: repoOwner,\n    repo_name: repoName,\n    repo_full_name: repoOwner + '/' + repoName,\n    issue_number: issue.number,\n    issue_id: issue.id,\n    title: issue.title || '',\n    body: issue.body || '',\n    author_login: issue.user?.login || '',\n    author_id: issue.user?.id || null,\n    issue_url: issue.html_url || '',\n    labels,\n    created_at: issue.created_at,\n    updated_at: issue.updated_at,\n    raw_payload: issue\n  }\n}];\n"
+      },
+      "name": "Normalize Issue (Webhook)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2560,
+        736
+      ],
+      "id": "5f375464-9e50-4753-a079-d3a3193add66",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": " const issue = $json;\n\n  let owner = 'example-org';\n  let name = 'example-repo';\n\n  if (issue.repository_url) {\n    const parts = issue.repository_url.split('/');\n    owner = parts[parts.length - 2] || owner;\n    name = parts[parts.length - 1] || name;\n  }\n\n  const labels = (issue.labels || [])\n    .map((l) => (typeof l === 'string' ? l : l.name))\n    .filter(Boolean);\n\n  return [\n    {\n      json: {\n        repo_owner: owner,\n        repo_name: name,\n        repo_full_name: [owner, name].filter(Boolean).join('/'),\n        issue_number: issue.number,\n        issue_id: issue.id,\n        title: issue.title || '',\n        body: issue.body || '',\n        author_login: issue.user ? issue.user.login : '',\n        author_id: issue.user ? issue.user.id : null,\n        issue_url: issue.html_url || issue.url || '',\n        labels,\n        created_at: issue.created_at,\n        updated_at: issue.updated_at,\n        raw_payload: issue\n      }\n    }\n  ];"
+      },
+      "name": "Normalize Issue (Poller)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2560,
+        544
+      ],
+      "id": "66c88bff-6aa5-4971-b7bd-983828b9a35c"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Clean issue body to improve duplicate detection and LLM signal.\nconst raw = $json.body || '';\nconst cleaned = raw\n  .replace(/```[\\s\\S]*?```/g, ' ')\n  .replace(/`[^`]*`/g, ' ')\n  .replace(/!\\[([^\\]]*)\\]\\([^)]+\\)/g, '$1')\n  .replace(/\\[([^\\]]+)\\]\\([^)]+\\)/g, '$1')\n  .replace(/^\\s{0,3}>\\s?/gm, ' ')\n  .replace(/^\\s{0,3}[-*+]\\s+/gm, ' ')\n  .replace(/^\\s{0,3}\\d+\\.\\s+/gm, ' ')\n  .replace(/[_*~]+/g, ' ')\n  .replace(/\\r\\n/g, '\\n')\n  .replace(/\\n{2,}/g, '\\n')\n  .replace(/[ \\t]{2,}/g, ' ')\n  .trim();\n\nreturn [{\n  json: {\n    ...$json,\n    cleaned_body: cleaned\n  }\n}];\n"
+      },
+      "name": "Preprocess Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2336,
+        640
+      ],
+      "id": "bb1ae93a-db2d-47f1-9f16-d408b3211264"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Simple non-crypto hash (djb2) for dedupe fingerprinting.\nconst input = `${$json.title || ''}\\n${$json.cleaned_body || $json.body || ''}`;\nlet hash = 5381;\n\nfor (let i = 0; i < input.length; i++) {\n  hash = ((hash << 5) + hash) + input.charCodeAt(i);\n  hash = hash & 0xffffffff;\n}\n\nconst hex = (hash >>> 0).toString(16).padStart(8, '0');\n\nreturn [{\n  json: {\n    ...$json,\n    issue_hash: hex\n  }\n}];\n"
+      },
+      "name": "Compute Hash",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2112,
+        544
+      ],
+      "id": "cd3f39e8-0c32-49fc-a131-f2c9989b4721"
+    },
+    {
+      "parameters": {
+        "jsCode": "  const escapeLiteral = (value) => {\n    if (value === null || value === undefined) return 'NULL';\n    return \"'\" + String(value).replace(/'/g, \"''\") + \"'\";\n  };\n\n  const escapeJson = (value) => {\n    if (value === null || value === undefined) return 'NULL';\n    return \"'\" + JSON.stringify(value).replace(/'/g, \"''\") + \"'\";\n  };\n\n  const numberLiteral = (value) => {\n    const num = Number(value);\n    return Number.isFinite(num) ? String(num) : 'NULL';\n  };\n\n  const threshold = 0.85;\n\n  return [\n    {\n      json: {\n        ...$json,\n        similarity_threshold: threshold,\n        sql: {\n          repo_owner: escapeLiteral($json.repo_owner),\n          repo_name: escapeLiteral($json.repo_name),\n          repo_full_name: escapeLiteral($json.repo_full_name),\n          issue_number: numberLiteral($json.issue_number),\n          issue_id: numberLiteral($json.issue_id),\n          title: escapeLiteral($json.title || ''),\n          body: escapeLiteral($json.body || ''),\n          cleaned_body: escapeLiteral($json.cleaned_body || ''),\n          author_login: escapeLiteral($json.author_login || ''),\n          author_id: numberLiteral($json.author_id),\n          issue_url: escapeLiteral($json.issue_url || ''),\n          labels: escapeJson($json.labels || []),\n          created_at: escapeLiteral($json.created_at),\n          updated_at: escapeLiteral($json.updated_at),\n          issue_hash: escapeLiteral($json.issue_hash || ''),\n          raw_payload: escapeJson($json.raw_payload || {}),\n          similarity_threshold: numberLiteral(threshold)\n        }\n      }\n    }\n  ];"
+      },
+      "name": "Prepare SQL Literals",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1888,
+        544
+      ],
+      "id": "6794b5a8-3965-41e5-9206-5b3a3a7d1bcc"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO triage.issues (repo_owner, repo_name, repo_full_name, issue_number, issue_id, title, body, cleaned_body, author_login, author_id, issue_url, labels, created_at, updated_at, hash, response_status, raw_payload) VALUES ({{$json.sql.repo_owner}}, {{$json.sql.repo_name}}, {{$json.sql.repo_full_name}}, {{$json.sql.issue_number}}, {{$json.sql.issue_id}}, {{$json.sql.title}}, {{$json.sql.body}}, {{$json.sql.cleaned_body}}, {{$json.sql.author_login}}, {{$json.sql.author_id}}, {{$json.sql.issue_url}}, {{$json.sql.labels}}::jsonb, {{$json.sql.created_at}}::timestamptz, {{$json.sql.updated_at}}::timestamptz, {{$json.sql.issue_hash}}, 'pending', {{$json.sql.raw_payload}}::jsonb) ON CONFLICT (repo_full_name, issue_number) DO UPDATE SET title = EXCLUDED.title, body = EXCLUDED.body, cleaned_body = EXCLUDED.cleaned_body, updated_at = EXCLUDED.updated_at, labels = EXCLUDED.labels, raw_payload = EXCLUDED.raw_payload RETURNING id, processed_at, response_status;",
+        "options": {}
+      },
+      "name": "Upsert Issue Record",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        -1664,
+        544
+      ],
+      "id": "39dd0a2a-a949-4a8f-8aa2-a1899c7077cb",
+      "credentials": {
+        "postgres": {
+          "name": "Postgres (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $node['Prepare SQL Literals'].json;\n  return [{ json: { ...base, ...$json } }];"
+      },
+      "name": "Merge Issue Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1440,
+        544
+      ],
+      "id": "99744549-d910-4ce6-ad16-fce79aba3725"
+    },
+    {
+      "parameters": {
+        "jsCode": "const issueId = $node[\"Upsert Issue Record\"].json.id;\nreturn [{ json: { ...$json, issue_db_id: issueId } }];"
+      },
+      "name": "Set Issue DB ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1216,
+        544
+      ],
+      "id": "b9e37e10-d0d0-4088-bc70-05eb5ee01618"
+    },
+    {
+      "parameters": {
+        "jsCode": "const toSqlLiteral = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + String(value).replace(/'/g, \"''\") + \"'\";\n};\nconst toSqlJson = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + JSON.stringify(value).replace(/'/g, \"''\") + \"'\";\n};\n\nconst issueId = $json.issue_db_id || null;\nconst logInput = { title: $json.title, body: $json.body };\nconst logOutput = { cleaned_body: $json.cleaned_body, issue_hash: $json.issue_hash };\n\nreturn [{\n  json: {\n    ...$json,\n    issue_db_id: issueId,\n    log_stage_sql: toSqlLiteral('preprocess'),\n    log_input_sql: toSqlJson(logInput),\n    log_output_sql: toSqlJson(logOutput),\n    log_decision_sql: 'NULL'\n  }\n}];\n"
+      },
+      "name": "Prepare Preprocess Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2112,
+        736
+      ],
+      "id": "09cb4292-de78-4cab-951d-cddf9b68708e"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO triage.issue_logs (issue_id, stage, input, output, decision) VALUES ({{$json.issue_db_id}}, {{$json.log_stage_sql}}, {{$json.log_input_sql}}::jsonb, {{$json.log_output_sql}}::jsonb, {{$json.log_decision_sql}});",
+        "options": {}
+      },
+      "name": "Insert Preprocess Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        -1888,
+        736
+      ],
+      "id": "af4b9dbf-1ccb-4ffe-b208-c959a4f2c4fa",
+      "credentials": {
+        "postgres": {
+          "name": "Postgres (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{!!$json.processed_at}}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "name": "Already Processed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -992,
+        544
+      ],
+      "id": "52fd8d97-7fc1-444e-8316-063da288a00d"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH candidate AS (SELECT issue_number, hash, similarity(cleaned_body, {{$json.sql.cleaned_body}}) AS sim FROM triage.issues WHERE repo_full_name = {{$json.sql.repo_full_name}} AND issue_number <> {{$json.sql.issue_number}} ORDER BY (hash = {{$json.sql.issue_hash}}) DESC, sim DESC LIMIT 1) SELECT COALESCE((SELECT hash FROM candidate) = {{$json.sql.issue_hash}}, false) AS hash_match, COALESCE((SELECT sim FROM candidate), 0) AS similarity_score, CASE WHEN COALESCE((SELECT hash FROM candidate) = {{$json.sql.issue_hash}}, false) THEN true WHEN COALESCE((SELECT sim FROM candidate), 0) >= {{$json.sql.similarity_threshold}} THEN true ELSE false END AS is_duplicate, (SELECT issue_number FROM candidate) AS duplicate_issue_number;",
+        "options": {}
+      },
+      "name": "Duplicate Detection",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        -768,
+        544
+      ],
+      "id": "5d3e193c-6a48-434a-9476-6369f252143d",
+      "credentials": {
+        "postgres": {
+          "name": "Postgres (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merge dedupe results with base issue data.\nconst base = $node[\"Set Issue DB ID\"].json;\nreturn [{\n  json: {\n    ...base,\n    ...$json\n  }\n}];\n"
+      },
+      "name": "Merge Dedupe Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -544,
+        544
+      ],
+      "id": "cf6bcc3b-b4c3-4bdb-abd6-7dceb357778c"
+    },
+    {
+      "parameters": {
+        "jsCode": "const toSqlLiteral = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + String(value).replace(/'/g, \"''\") + \"'\";\n};\nconst toSqlJson = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + JSON.stringify(value).replace(/'/g, \"''\") + \"'\";\n};\n\nconst issueId = $json.issue_db_id || null;\nconst logInput = { issue_hash: $json.issue_hash, cleaned_body: $json.cleaned_body };\nconst logOutput = {\n  similarity_score: $json.similarity_score,\n  duplicate_issue_number: $json.duplicate_issue_number,\n  hash_match: $json.hash_match\n};\nconst decision = $json.is_duplicate ? 'duplicate' : 'unique';\n\nreturn [{\n  json: {\n    ...$json,\n    issue_db_id: issueId,\n    log_stage_sql: toSqlLiteral('dedupe'),\n    log_input_sql: toSqlJson(logInput),\n    log_output_sql: toSqlJson(logOutput),\n    log_decision_sql: toSqlLiteral(decision)\n  }\n}];\n"
+      },
+      "name": "Prepare Dedupe Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -320,
+        832
+      ],
+      "id": "28080adc-c4a8-4286-b33d-7aff1b5131d9"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO triage.issue_logs (issue_id, stage, input, output, decision) VALUES ({{$json.issue_db_id}}, {{$json.log_stage_sql}}, {{$json.log_input_sql}}::jsonb, {{$json.log_output_sql}}::jsonb, {{$json.log_decision_sql}});",
+        "options": {}
+      },
+      "name": "Insert Dedupe Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        -96,
+        832
+      ],
+      "id": "104be633-3379-498e-bbf5-30aed22d6c09",
+      "credentials": {
+        "postgres": {
+          "name": "Postgres (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json.is_duplicate}}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "name": "Is Duplicate?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -320,
+        448
+      ],
+      "id": "6c226c7f-f2e1-4434-ad49-4ba2ee274a35"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE triage.issues SET is_duplicate = true, duplicate_issue_number = {{$json.sql_duplicate_issue_number}}, response_status = 'duplicate', processed_at = NOW() WHERE id = {{$json.issue_db_id}} RETURNING id;",
+        "options": {}
+      },
+      "name": "Update Duplicate in DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        352,
+        256
+      ],
+      "id": "9b288b86-e663-41ea-974d-ace5a0432c25",
+      "credentials": {
+        "postgres": {
+          "name": "Postgres (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build a response for duplicate issues.\nconst issueNumber = $json.issue_number || $json.number || null;\nconst dupNumber = $json.duplicate_issue_number || null;\nconst link = dupNumber\n  ? `https://github.com/${$json.repo_owner}/${$json.repo_name}/issues/${dupNumber}`\n  : null;\n\nconst responseBody = dupNumber\n  ? `Thanks for the report! This looks like a duplicate of #${dupNumber}. Please follow that issue here: ${link}`\n  : 'Thanks for the report! This appears to be a duplicate of an existing issue. Please check the issue list for ongoing discussion.';\n\nreturn [{\n  json: {\n    ...$json,\n    response_type: 'duplicate',\n    response_body: responseBody,\n    labels_to_apply: ['triage/duplicate'],\n    duplicate_issue_number: dupNumber,\n    issue_number: issueNumber\n  }\n}];\n"
+      },
+      "name": "Compose Duplicate Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -96,
+        64
+      ],
+      "id": "c67cb5b4-3b75-4f06-a93e-1e303ec839aa"
+    },
+    {
+      "parameters": {
+        "operation": "createComment",
+        "owner": "={{$json.repo_owner}}",
+        "repository": "={{$json.repo_name}}",
+        "issueNumber": "={{$json.issue_number}}",
+        "body": "={{$json.response_body}}"
+      },
+      "name": "Post Duplicate Comment",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1,
+      "position": [
+        352,
+        64
+      ],
+      "id": "1a7afdd5-8f4f-4b9e-9a1c-78373fe29023",
+      "credentials": {
+        "githubApi": {
+          "name": "GitHub API (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const toSqlLiteral = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + String(value).replace(/'/g, \"''\") + \"'\";\n};\nconst toSqlJson = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + JSON.stringify(value).replace(/'/g, \"''\") + \"'\";\n};\n\nconst issueId = $json.issue_db_id || null;\nconst logInput = { response_body: $json.response_body || $json.final_response || '' };\nconst logOutput = { comment_id: $json.id || null, labels: $json.labels_to_apply || [] };\n\nreturn [{\n  json: {\n    ...$json,\n    issue_db_id: issueId,\n    log_stage_sql: toSqlLiteral('response'),\n    log_input_sql: toSqlJson(logInput),\n    log_output_sql: toSqlJson(logOutput),\n    log_decision_sql: toSqlLiteral('posted')\n  }\n}];\n"
+      },
+      "name": "Prepare Response Log (Duplicate)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        576,
+        64
+      ],
+      "id": "6108ff31-118d-47d9-959b-20a468e3883a"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO triage.issue_logs (issue_id, stage, input, output, decision) VALUES ({{$json.issue_db_id}}, {{$json.log_stage_sql}}, {{$json.log_input_sql}}::jsonb, {{$json.log_output_sql}}::jsonb, {{$json.log_decision_sql}});",
+        "options": {}
+      },
+      "name": "Insert Response Log (Duplicate)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        800,
+        64
+      ],
+      "id": "8be3e61e-217c-4145-91c7-57d572f480ee",
+      "credentials": {
+        "postgres": {
+          "name": "Postgres (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "for (const item of $input.all()) {\n    const title = item.json.title || '';\n    const body = item.json.cleaned_body || item.json.body || '';\n    const labels = Array.isArray(item.json.labels) ? item.json.labels : [];\n    item.json.classification_prompt = `You are an issue triage assistant.\n  Classify the issue into one of: bug, feature_request, documentation,\n  security, question, other.\n  Estimate urgency: low, medium, high, critical.\n  Return only JSON with keys classification, urgency, rationale.\n  Issue:\n  Title: ${title}\n  Body: ${body}\n  Labels: ${JSON.stringify(labels)}`;\n  }\n\n  return $input.all();"
+      },
+      "name": "Build Classification Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -96,
+        640
+      ],
+      "id": "c83d9025-705b-47ec-b45f-a9ffe8a2beaf"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://ollama:11434/api/generate",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"model\": \"llama3.1:8b\", \"prompt\": $json.classification_prompt,\n  \"stream\": false } }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "name": "Classify Issue (LLM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        128,
+        640
+      ],
+      "id": "c26a85ce-da59-44bc-8fa4-ce29f6fff706"
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $node[\"Build Classification Prompt\"].json;\nconst raw = $json.response || $json;\nlet text = '';\n\nif (raw && typeof raw === 'object' && raw.response) {\n  text = raw.response;\n} else if (typeof raw === 'string') {\n  text = raw;\n} else {\n  text = JSON.stringify(raw);\n}\n\nlet parsed = null;\nconst start = text.indexOf('{');\nconst end = text.lastIndexOf('}');\nif (start >= 0 && end >= 0) {\n  try {\n    parsed = JSON.parse(text.slice(start, end + 1));\n  } catch (e) {\n    parsed = null;\n  }\n}\n\nconst classification = parsed && parsed.classification ? String(parsed.classification).toLowerCase() : 'other';\nconst urgency = parsed && parsed.urgency ? String(parsed.urgency).toLowerCase() : 'low';\nconst rationale = parsed && parsed.rationale ? String(parsed.rationale) : '';\n\nreturn [{\n  json: {\n    ...base,\n    classification,\n    urgency,\n    llm_rationale: rationale,\n    llm_raw: text\n  }\n}];\n"
+      },
+      "name": "Parse Classification",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        352,
+        640
+      ],
+      "id": "3d489ab8-f2b7-4b7e-bb1b-fcb4511e9a86"
+    },
+    {
+      "parameters": {
+        "jsCode": "const toSqlLiteral = (value) => {\n    if (value === null || value === undefined) return 'NULL';\n    return \"'\" + String(value).replace(/'/g, \"''\") + \"'\";\n  };\n\n  const toSqlJson = (value) => {\n    if (value === null || value === undefined) return 'NULL';\n    return \"'\" + JSON.stringify(value).replace(/'/g, \"''\") + \"'\";\n  };\n\n  const issueId = $json.issue_db_id || $json.id || null;\n  const logInput = { prompt: $json.classification_prompt };\n  const logOutput = {\n    classification: $json.classification,\n    urgency: $json.urgency,\n    rationale: $json.llm_rationale,\n  };\n\n  return [{\n    json: {\n      ...$json,\n      issue_db_id: issueId,\n      log_stage_sql: toSqlLiteral('classification'),\n      log_input_sql: toSqlJson(logInput),\n      log_output_sql: toSqlJson(logOutput),\n      log_decision_sql: toSqlLiteral($json.classification),\n    },\n  }];\n"
+      },
+      "name": "Prepare Classification Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        352
+      ],
+      "id": "ab0b4034-3079-4744-bd2a-5138856c252b"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO triage.issue_logs (issue_id, stage, input, output, decision) VALUES ({{$json.issue_db_id}}, {{$json.log_stage_sql}}, {{$json.log_input_sql}}::jsonb, {{$json.log_output_sql}}::jsonb, {{$json.log_decision_sql}});",
+        "options": {}
+      },
+      "name": "Insert Classification Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        352
+      ],
+      "id": "cef6cc9c-cd2a-4f53-823e-4d9166402f8e",
+      "credentials": {
+        "postgres": {
+          "name": "Postgres (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Force scoring to use parsed classification output.\nconst base = $node[\"Parse Classification\"] ? $node[\"Parse Classification\"].json : $json;\n\nconst classification = (base.classification || 'other').toLowerCase();\nconst urgency = (base.urgency || 'low').toLowerCase();\n\nconst typeWeights = {\n  bug: 70,\n  feature_request: 40,\n  documentation: 30,\n  security: 90,\n  question: 20,\n  other: 25,\n};\nconst urgencyWeights = {\n  low: 0,\n  medium: 10,\n  high: 25,\n  critical: 40,\n};\n\nconst text = ((base.title || '') + ' ' + (base.body || '')).toLowerCase();\nlet keywordBoost = 0;\nif (text.includes('crash') || text.includes('data loss') || text.includes('vulnerability') || text.includes('security')) {\n  keywordBoost += 15;\n}\nif (text.includes('blocker') || text.includes('urgent')) {\n  keywordBoost += 10;\n}\n\nconst baseScore = typeWeights[classification] || 25;\nconst urgencyScore = urgencyWeights[urgency] || 0;\nconst repoWeight = 1;\nconst score = Math.round((baseScore + urgencyScore + keywordBoost) * repoWeight);\n\nlet priorityLabel = 'p3';\nif (score >= 90) priorityLabel = 'p0';\nelse if (score >= 70) priorityLabel = 'p1';\nelse if (score >= 50) priorityLabel = 'p2';\n\nconst labelMap = {\n  bug: 'triage/bug',\n  feature_request: 'triage/feature',\n  documentation: 'triage/docs',\n  security: 'triage/security',\n  question: 'triage/question',\n  other: 'triage/other',\n};\nconst labels = [labelMap[classification] || 'triage/other', 'priority/' + priorityLabel];\n\nreturn [{\n  json: {\n    ...base,\n    priority_score: score,\n    priority_label: priorityLabel,\n    labels_to_apply: labels,\n  }\n}];\n"
+      },
+      "name": "Score Priority",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        576,
+        736
+      ],
+      "id": "ad7b93a3-5fe6-4d5f-ac17-62516eddffe8"
+    },
+    {
+      "parameters": {
+        "jsCode": "const toSqlLiteral = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + String(value).replace(/'/g, \"''\") + \"'\";\n};\nconst toSqlJson = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + JSON.stringify(value).replace(/'/g, \"''\") + \"'\";\n};\n\nconst issueId = $json.issue_db_id || $node[\"Set Issue DB ID\"].json.issue_db_id || null;\n\nconst logInput = {\n  classification: $json.classification,\n  urgency: $json.urgency\n};\nconst logOutput = {\n  priority_score: $json.priority_score,\n  priority_label: $json.priority_label\n};\n\nreturn [{\n  json: {\n    ...$json,\n    issue_db_id: issueId,\n    log_stage_sql: toSqlLiteral('scoring'),\n    log_input_sql: toSqlJson(logInput),\n    log_output_sql: toSqlJson(logOutput),\n    log_decision_sql: toSqlLiteral($json.priority_label)\n  }\n}];"
+      },
+      "name": "Prepare Scoring Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        544
+      ],
+      "id": "9d6000dd-05f4-42f7-8be7-fc3dcddf153f"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO triage.issue_logs (issue_id, stage, input, output, decision) VALUES ({{$json.issue_db_id}}, {{$json.log_stage_sql}}, {{$json.log_input_sql}}::jsonb, {{$json.log_output_sql}}::jsonb, {{$json.log_decision_sql}});",
+        "options": {}
+      },
+      "name": "Insert Scoring Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        544
+      ],
+      "id": "7ce7d83e-2bdc-43ba-a4c0-11eb0ab33a92",
+      "credentials": {
+        "postgres": {
+          "name": "Postgres (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build a prompt for the response rewriter.\nconst classification = ($json.classification || 'other').toLowerCase();\nconst priorityLabel = ($json.priority_label || 'p3').toUpperCase();\n\nconst templates = {\n  bug: 'Thanks for the report. We have logged this as a bug and will review it. If you can share steps to reproduce and expected behavior, that will help us prioritize fixes.',\n  feature_request: 'Thanks for the suggestion. We have logged this as a feature request and will review it with the roadmap. Extra context about use cases is welcome.',\n  documentation: 'Thanks for pointing this out. We will review the docs and update them. If you have a proposed change, contributions are welcome.',\n  security: 'Thanks for the report. We take security issues seriously. Please avoid sharing sensitive details publicly and consider reaching out via the security policy if available.',\n  question: 'Thanks for the question. We will take a look and follow up. If you can add more context, that will help.',\n  other: 'Thanks for opening this issue. We will review it and follow up with next steps.'\n};\n\nconst draft = templates[classification] || templates.other;\nconst response = draft + ' Priority: ' + priorityLabel + '.';\nconst prompt = [\n  'You are a helpful open-source maintainer.',\n  'Rewrite the draft into a concise, friendly response under 120 words.',\n  'Do not add new commitments or links.',\n  'Return only the final response text.',\n  'Draft: ' + response\n].join('\\n');\n\nreturn [{\n  json: {\n    ...$json,\n    response_type: 'standard',\n    response_draft: response,\n    response_prompt: prompt\n  }\n}];\n"
+      },
+      "name": "Generate Response Draft",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        832
+      ],
+      "id": "e246a14e-5532-450c-b028-a16f258f5eda"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://ollama:11434/api/generate",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"model\": \"llama3.1:8b\", \"prompt\": $json.response_prompt, \"stream\":\n  false } }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "name": "Refine Response (LLM)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        1024,
+        928
+      ],
+      "id": "439b2f40-3eba-4287-a5e3-e611334d2fda"
+    },
+    {
+      "parameters": {
+        "jsCode": "const base = $node[\"Generate Response Draft\"].json;\nconst raw = $json.response || $json;\nlet text = '';\n\nif (raw && typeof raw === 'object' && raw.response) {\n  text = raw.response;\n} else if (typeof raw === 'string') {\n  text = raw;\n} else {\n  text = '';\n}\n\nconst finalText = (text || '').trim();\nconst finalResponse = finalText || base.response_draft;\n\nreturn [{\n  json: {\n    ...base,\n    final_response: finalResponse\n  }\n}];\n"
+      },
+      "name": "Finalize Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        928
+      ],
+      "id": "3d80654d-9fea-4839-bb4a-1cd4bbd705a5"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pass through data for update step.\nreturn $input.all();\n"
+      },
+      "name": "Prepare Update SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        832
+      ],
+      "id": "b774ba85-13c5-4f8e-a331-be2d81799ddd"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE triage.issues SET classification = {{$json.sql_classification}}, urgency = {{$json.sql_urgency}}, priority_score = {{$json.priority_score}}, priority_label = {{$json.sql_priority_label}}, response_status = 'completed', processed_at = NOW() WHERE id = {{$json.issue_db_id}} RETURNING id;",
+        "options": {}
+      },
+      "name": "Update Issue Record",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        832
+      ],
+      "id": "30a2e37f-0131-40ff-8f89-13173ee50605",
+      "credentials": {
+        "postgres": {
+          "name": "Postgres (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "createComment",
+        "owner": {
+          "__rl": true,
+          "value": "example-org",
+          "mode": "name"
+        },
+        "repository": {
+          "__rl": true,
+          "value": "example-repo",
+          "mode": "name"
+        },
+        "issueNumber": "={{$json.issue_number}}",
+        "body": "={{$json.comment_body}}"
+      },
+      "name": "Post Comment",
+      "type": "n8n-nodes-base.github",
+      "typeVersion": 1,
+      "position": [
+        1696,
+        1024
+      ],
+      "id": "39e47357-26c6-4f8a-91cb-2b076c808843",
+      "credentials": {
+        "githubApi": {
+          "name": "GitHub API (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{\"https://api.github.com/repos/\" + $json.repo_owner + \"/\" + $json.repo_name + \"/issues/\" + $json.issue_number + \"/labels\"}}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"labels\": $json.labels_to_apply } }}",
+        "options": {}
+      },
+      "name": "Apply Labels",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        1248,
+        736
+      ],
+      "id": "45d14fa6-b049-48ff-a05c-cb039afbab2a",
+      "credentials": {
+        "githubApi": {
+          "name": "GitHub API (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build log fields for response stage using current item only.\nconst toSqlLiteral = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + String(value).replace(/'/g, \"''\") + \"'\";\n};\nconst toSqlJson = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + JSON.stringify(value).replace(/'/g, \"''\") + \"'\";\n};\n\nconst issueId = $json.issue_db_id || null;\nconst logInput = { response_body: $json.comment_body || $json.final_response || '' };\nconst logOutput = { comment_id: $json.id || null, labels: $json.labels_to_apply || [] };\n\nreturn [{\n  json: {\n    ...$json,\n    issue_db_id: issueId,\n    log_stage_sql: toSqlLiteral('response'),\n    log_input_sql: toSqlJson(logInput),\n    log_output_sql: toSqlJson(logOutput),\n    log_decision_sql: toSqlLiteral('posted')\n  }\n}];"
+      },
+      "name": "Prepare Response Log",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        1024
+      ],
+      "id": "eb8a436d-861c-4b48-aea9-05e36abb5ef1"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO triage.issue_logs (issue_id, stage, input, output, decision) VALUES ({{$json.issue_db_id}}, {{$json.log_stage_sql}}, {{$json.log_input_sql}}::jsonb, {{$json.log_output_sql}}::jsonb, {{$json.log_decision_sql}});",
+        "options": {}
+      },
+      "name": "Insert Response Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [
+        2144,
+        1024
+      ],
+      "id": "e341c523-b180-47cd-a22c-8136fee4fdd5",
+      "credentials": {
+        "postgres": {
+          "name": "Postgres (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://api.github.com/repos/example-org/example-repo/issues",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "state",
+              "value": "open"
+            },
+            {
+              "name": "per_page",
+              "value": "100"
+            },
+            {
+              "name": "sort",
+              "value": "created"
+            },
+            {
+              "name": "direction",
+              "value": "desc"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -3008,
+        544
+      ],
+      "id": "47758cd6-791d-4bf6-8ebd-8f0503e81e86",
+      "name": "List Issues (HTTP)",
+      "credentials": {
+        "githubApi": {
+          "name": "GitHub API (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "6ea78a78-b2de-4d96-9f04-aad115d07c17",
+              "name": "issue_db_id",
+              "value": "={{$node[\"Set Issue DB ID\"].json.issue_db_id}}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        576,
+        352
+      ],
+      "id": "f43b5a2d-492d-438d-98d1-597a3d91754a",
+      "name": "Issue_DB_ID"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Use current item only; no references to other nodes.\nconst escapeLiteral = (value) => {\n  if (value === null || value === undefined) return 'NULL';\n  return \"'\" + String(value).replace(/'/g, \"''\") + \"'\";\n};\n\nconst classification = $json.classification || 'other';\nconst urgency = $json.urgency || 'low';\nconst priorityLabel = $json.priority_label || 'p3';\nconst priorityScore = $json.priority_score || 0;\nconst issueId = $json.issue_db_id || null;\n\nreturn [{\n  json: {\n    ...$json,\n    issue_db_id: issueId,\n    priority_score: priorityScore,\n    sql_classification: escapeLiteral(classification),\n    sql_urgency: escapeLiteral(urgency),\n    sql_priority_label: escapeLiteral(priorityLabel)\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1696,
+        832
+      ],
+      "id": "bdfd263b-19e9-415e-9643-44539e973e55",
+      "name": "Prepare Update Issue record"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ensure repo/issue/comment body + carry issue_db_id forward.\nconst issueNumber = $json.issue_number || $json.number || 1;\nconst commentBody =\n  $json.final_response ||\n  $json.response_body ||\n  $json.response_draft ||\n  \"Thanks for the report. We will review this issue.\";\n\nreturn [{\n  json: {\n    ...$json,\n    repo_owner: $json.repo_owner || \"example-org\",\n    repo_name: $json.repo_name || \"example-repo\",\n    issue_number: issueNumber,\n    comment_body: commentBody,\n    issue_db_id: $json.issue_db_id || null\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        1024
+      ],
+      "id": "3a65ed2a-8bf0-4f12-86ab-a57cdbbcb439",
+      "name": "Prepare Post Comment Payload"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Use current item only; no references to other nodes.\nreturn $input.all().map((item) => {\n  const issueNumber =\n    item.json.issue_number !== undefined && item.json.issue_number !== null\n      ? item.json.issue_number\n      : (item.json.number !== undefined && item.json.number !== null)\n        ? item.json.number\n        : 1;\n\n  const labels = Array.isArray(item.json.labels_to_apply)\n    ? item.json.labels_to_apply\n    : [];\n\n  return {\n    json: {\n      ...item.json,\n      repo_owner: item.json.repo_owner || \"example-org\",\n      repo_name: item.json.repo_name || \"example-repo\",\n      issue_number: issueNumber,\n      labels_to_apply: labels\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        736
+      ],
+      "id": "1bf24795-7e56-4246-8ebb-d07d4e2a4ca4",
+      "name": "Apply Labels Payload"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ensure repo/issue/labels exist for the duplicate-label HTTP request.\nreturn $input.all().map((item) => {\n  const issueNumber = item.json.issue_number || item.json.number || 1;\n  return {\n    json: {\n      ...item.json,\n      repo_owner: item.json.repo_owner || 'example-org',\n      repo_name: item.json.repo_name || 'example-repo',\n      issue_number: issueNumber,\n      labels_to_apply: ['triage/duplicate']\n    }\n  };\n});\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        128,
+        -128
+      ],
+      "id": "7ce54bb5-b6fc-4fd6-a6ae-8dc228327991",
+      "name": "Prepare Duplicate Label Payload"
+    },
+    {
+      "parameters": {
+        "url": "={{\"https://api.github.com/repos/\" + $json.repo_owner + \"/\" + $json.repo_name + \"/issues/\" + $json.issue_number + \"/labels\"}}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "githubApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { \"labels\": $json.labels_to_apply } }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        352,
+        -128
+      ],
+      "id": "cb50cb87-2d2a-4aed-8c28-02d1b3ed0eae",
+      "name": "Apply Duplicate Label with HTTP",
+      "credentials": {
+        "githubApi": {
+          "name": "GitHub API (set in n8n)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().map((item) => ({\n    json: {\n      ...item.json,\n      repo_owner: item.json.repo_owner || \"example-org\",\n      repo_name: item.json.repo_name || \"example-repo\",\n      issue_number: item.json.issue_number || item.json.number || 1\n    }\n  }));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        128,
+        64
+      ],
+      "id": "f2faf47e-60c9-4c6d-9068-a1c13f59645c",
+      "name": "Prepare Post Duplicate Comment"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Ensure issue_db_id and SQL-safe duplicate_issue_number exist.\nconst issueId = $json.issue_db_id ?? null;\nconst dupNumber = $json.duplicate_issue_number ?? null;\n\nreturn [{\n  json: {\n    ...$json,\n    issue_db_id: issueId,\n    sql_duplicate_issue_number: dupNumber === null ? 'NULL' : dupNumber\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        128,
+        256
+      ],
+      "id": "073fe683-667e-45b8-be9f-e6b71595b7b1",
+      "name": "Code in JavaScript"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "GitHub Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Issue (Webhook)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cron Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load Last Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Last Run": {
+      "main": [
+        [
+          {
+            "node": "List Issues (HTTP)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter New Issues": {
+      "main": [
+        [
+          {
+            "node": "Normalize Issue (Poller)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Issue (Webhook)": {
+      "main": [
+        [
+          {
+            "node": "Preprocess Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Issue (Poller)": {
+      "main": [
+        [
+          {
+            "node": "Preprocess Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preprocess Text": {
+      "main": [
+        [
+          {
+            "node": "Compute Hash",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare Preprocess Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Hash": {
+      "main": [
+        [
+          {
+            "node": "Prepare SQL Literals",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare SQL Literals": {
+      "main": [
+        [
+          {
+            "node": "Upsert Issue Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Issue Record": {
+      "main": [
+        [
+          {
+            "node": "Merge Issue Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Issue Data": {
+      "main": [
+        [
+          {
+            "node": "Set Issue DB ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Issue DB ID": {
+      "main": [
+        [
+          {
+            "node": "Already Processed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Preprocess Log": {
+      "main": [
+        [
+          {
+            "node": "Insert Preprocess Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Already Processed?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Duplicate Detection",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Duplicate Detection": {
+      "main": [
+        [
+          {
+            "node": "Merge Dedupe Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Dedupe Result": {
+      "main": [
+        [
+          {
+            "node": "Is Duplicate?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare Dedupe Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Dedupe Log": {
+      "main": [
+        [
+          {
+            "node": "Insert Dedupe Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Duplicate?": {
+      "main": [
+        [
+          {
+            "node": "Compose Duplicate Response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Classification Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compose Duplicate Response": {
+      "main": [
+        [
+          {
+            "node": "Prepare Duplicate Label Payload",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare Post Duplicate Comment",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Duplicate Comment": {
+      "main": [
+        [
+          {
+            "node": "Prepare Response Log (Duplicate)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Response Log (Duplicate)": {
+      "main": [
+        [
+          {
+            "node": "Insert Response Log (Duplicate)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Classification Prompt": {
+      "main": [
+        [
+          {
+            "node": "Classify Issue (LLM)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Issue (LLM)": {
+      "main": [
+        [
+          {
+            "node": "Parse Classification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Classification": {
+      "main": [
+        [
+          {
+            "node": "Score Priority",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Issue_DB_ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Classification Log": {
+      "main": [
+        [
+          {
+            "node": "Insert Classification Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Priority": {
+      "main": [
+        [
+          {
+            "node": "Generate Response Draft",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare Scoring Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Scoring Log": {
+      "main": [
+        [
+          {
+            "node": "Insert Scoring Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Response Draft": {
+      "main": [
+        [
+          {
+            "node": "Refine Response (LLM)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Apply Labels Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Refine Response (LLM)": {
+      "main": [
+        [
+          {
+            "node": "Finalize Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize Response": {
+      "main": [
+        [
+          {
+            "node": "Prepare Update SQL",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Prepare Post Comment Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Update SQL": {
+      "main": [
+        [
+          {
+            "node": "Prepare Update Issue record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Post Comment": {
+      "main": [
+        [
+          {
+            "node": "Prepare Response Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Response Log": {
+      "main": [
+        [
+          {
+            "node": "Insert Response Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Issues (HTTP)": {
+      "main": [
+        [
+          {
+            "node": "Filter New Issues",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Issue_DB_ID": {
+      "main": [
+        [
+          {
+            "node": "Prepare Classification Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Update Issue record": {
+      "main": [
+        [
+          {
+            "node": "Update Issue Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Post Comment Payload": {
+      "main": [
+        [
+          {
+            "node": "Post Comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Labels Payload": {
+      "main": [
+        [
+          {
+            "node": "Apply Labels",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Duplicate Label Payload": {
+      "main": [
+        [
+          {
+            "node": "Apply Duplicate Label with HTTP",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Post Duplicate Comment": {
+      "main": [
+        [
+          {
+            "node": "Post Duplicate Comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Update Duplicate in DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": false
+  },
+  "id": "-hjVBSEwn8Uw-Z5e7jQYB",
+  "tags": []
+}

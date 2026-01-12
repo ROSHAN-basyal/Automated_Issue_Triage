@@ -1,0 +1,67 @@
+2026-01-08 21:53 - Created project directory structure (workflows, sql, docs, scripts).
+2026-01-08 22:00 - Added docker-compose.yml, .env.example, and initial triage database schema.
+2026-01-09 10:25 - Built n8n workflows for issue triage and error handling.
+2026-01-09 10:26 - Added README and workflow logic documentation.
+2026-01-09 10:27 - Adjusted main workflow to process polling results without split batching and re-exported JSON.
+2026-01-10 20:16 - Setup step: Docker Desktop engine running confirmed; preparing to start compose stack.
+2026-01-10 20:22 - Setup step: docker compose up -d completed; n8n, postgres, and ollama containers running.
+2026-01-10 20:23 - Setup step: Browser showed 'Cannot GET /' on http://localhost:5678; checking n8n container status.
+2026-01-10 20:23 - Setup step: Tool could not access Docker API (permission denied); requesting user to run docker ps.
+2026-01-10 20:23 - Setup step: docker ps shows n8n, postgres, ollama containers up with ports mapped.
+2026-01-10 20:26 - Setup step: n8n UI reachable at /home/workflows after login.
+2026-01-10 20:27 - Setup step: Imported Issue Triage - Main workflow into n8n.
+2026-01-10 20:30 - Setup step: User reported only Error Handler visible; requested workflow list search to confirm main workflow import.
+2026-01-10 20:32 - Setup step: Both workflows now present in n8n.
+2026-01-10 20:34 - Setup step: Postgres credential save failed in n8n (connection error); troubleshooting next.
+2026-01-10 20:36 - Setup step: Postgres credential saved in n8n with SSL disabled.
+2026-01-10 20:39 - Setup step: User on GitHub token creation page; guiding scope selection.
+2026-01-10 20:40 - Setup step: User ready to select GitHub token scopes for n8n issue triage.
+2026-01-10 20:42 - Setup step: GitHub API credential saved in n8n with personal access token.
+2026-01-10 20:51 - Setup step: Postgres credentials assigned to all Postgres nodes (credential name Postgres_account).
+2026-01-10 20:56 - Updated docker-compose.yml to allow n8n environment variable access in expressions.
+2026-01-10 20:57 - Restarted docker compose stack to apply env access change.
+2026-01-10 20:59 - Stopped docker compose stack to force reload of env access config.
+2026-01-10 21:12 - Setup step: Added HTTP Request node in main workflow to replace unsupported GitHub issue listing operation (manual UI change).
+2026-01-10 21:15 - Setup step: HTTP Request node set to GET with GitHub API credential.
+2026-01-10 21:17 - Setup step: HTTP Request node ready for query params and URL (GitHub issues endpoint).
+2026-01-10 21:32 - Setup step: Configured GitHub issues HTTP request with query params (state, since, per_page, sort, direction).
+2026-01-10 21:36 - Setup step: HTTP Request response format set to JSON (options/response).
+2026-01-10 21:40 - Setup step: HTTP Request test showed error from 'Load Last Run'; need to execute upstream node to provide lastRun input.
+2026-01-10 21:48 - Setup step: HTTP Request to GitHub returned 422 Unprocessable Entity; capturing response details for fix.
+2026-01-10 21:57 - Setup step: Created a test GitHub issue to validate workflow output.
+2026-01-10 22:15 - Setup step: Replaced GitHub list issues node with HTTP Request and removed invalid GitHub list node.
+2026-01-10 22:18 - Setup step: GitHub Trigger node configured with fixed repo owner/name and GitHub credential.
+2026-01-10 22:21 - Setup step: Post Comment node configured to create issue comment with expressions.
+2026-01-10 22:22 - Setup step: Post Duplicate Comment node configured with expressions and GitHub credential.
+2026-01-10 22:24 - Setup step: Apply Labels node set to Issue->Edit with labels expression and GitHub credential.
+2026-01-10 22:25 - Setup step: Apply Duplicate Label node set to Issue->Edit with labels expression and GitHub credential.
+2026-01-10 22:26 - Setup step: Verified cron polling chain connects Load Last Run -> HTTP Request -> Filter New Issues -> Normalize Issue (Poller).
+2026-01-10 22:27 - Setup step: Verified GitHub credentials set on all remaining GitHub nodes; workflow saved.
+2026-01-11 13:58 - Setup step: Adjusted n8n code node language to JavaScript in UI; confirmed 'Already Processed?' true branch can remain unconnected to stop processing already-handled issues.
+2026-01-11 14:29 - Setup step: Restored Prepare SQL Literals code to generate sql fields for DB upsert.
+2026-01-11 14:34 - Setup step: Restored Normalize Issue (Poller) code to populate repo and issue fields.
+Fix: Classify Issue (LLM) HTTP Request must send stream as boolean false (not a string).
+Update: Plan to send Classify Issue (LLM) body as JSON expression so stream is boolean (fix Ollama 400 error).
+Note: Ollama model missing; need to pull model in container. Docker access blocked from assistant environment.
+Debug: Insert Classification Log had undefined fields; next step is to ensure issue_db_id is set from Upsert Issue output before logging.
+Fix: Replaced Prepare Classification Log code so it builds classification log fields (log_stage_sql/log_input_sql/log_output_sql/log_decision_sql).
+Next step: replace Build Classification Prompt code using a template literal to avoid invalid token from smart quotes.
+Fix: Set Issue DB ID node must set issue_db_id from Upsert Issue/Upsert Issue Record output before log inserts.
+Fix: Updated Set Issue DB ID node to pull issue_db_id from Upsert Issue/Upsert Issue Record output using ASCII-only code.
+Fix: Carried issue_db_id into classification log path (Set node before Prepare Classification Log) so Insert Classification Log succeeds.
+Fix: Score Priority node now derives labels_to_apply from Parse Classification output; Apply Labels works without 404.
+Fix: Generate Response Draft prompt + Ollama call now returns a valid response text.
+Fix: Added Prepare Update Issue Record node to supply issue_db_id and SQL-safe classification/urgency/priority fields before DB update.
+Fix: Prepare Update Issue Record now uses only current item data (no node references). Full workflow run completed successfully.
+Fix: Load Last Run uses ('global') and outputs last_run/current_run timestamps.
+Fix: Apply Labels switched to GitHub REST HTTP Request using labels array JSON; labels applied successfully.
+Fix: Prepare Update SQL (safe) updated; Update Issue Record now runs with SQL-safe fields.
+Fix: Duplicate branch DB update now works using sql_duplicate_issue_number and issue_db_id.
+Revert: Removed failing n8n --tunnel command override; continue using Cron polling as webhook workaround.
+Webhook branch prepared (Normalize Issue (Webhook) updated). GitHub Trigger left disabled because no public URL; using Cron polling.
+Refined exported workflow JSONs: main workflow code nodes updated, connections fixed, Apply Labels switched to HTTP, error handler reduced to Error Trigger ? Prepare Error SQL ? Insert Error Log.
+Added Public_test folder with README (intentional typo) and initialized a git repo (separate git dir due to .git ACL), then committed initial content.
+Added workflow_check.py in Public_test with an intentional error for workflow testing, committed, and pushed.
+Added workflow_check_ok.py for a success-path workflow test, committed, and pushed.
+Sanitized Workflows_v2 exports (removed private repo/credential identifiers, added example placeholders) and added new README + Guide.md for setup.
+Initialized repo for publishing (added .gitignore to exclude local/private files) and prepared docs + sanitized Workflows_v2 for release.
